@@ -1,131 +1,104 @@
-// All tuning numbers, colours and pitch geometry in one place.
-// The playfield is a fixed 1280x720 logical area; the renderer scales it to
-// the window, so no rule below depends on the screen size.
+// Sunset Strikers — shared tuning numbers and look.
+// One place holds every magic number so the match, the AI and the
+// renderer all agree about the pitch, the teams and the rules.
 
-export const FIELD = { width: 1280, height: 720 };
+export const CANVAS = { width: 1280, height: 720 };
 
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
+// The pitch lives inside a walled arena; the boards run all the way
+// round except for the two goal mouths.
+export const PITCH = {
+  x: 80,
+  y: 80,
+  width: 1120,
+  height: 560,
+  wall: 14, // board thickness, drawn outside the playing area
+  goalHalfHeight: 85, // half the width of a goal mouth
+  goalDepth: 30, // how far the net pocket reaches past the line
+};
 
-/** The pitch: a border of stands runs around it. Goals sit on the left and right lines. */
-export const PITCH = { left: 92, top: 104, right: 1188, bottom: 620 };
-export const PITCH_CENTRE = { x: (PITCH.left + PITCH.right) / 2, y: (PITCH.top + PITCH.bottom) / 2 };
-/** Half the height of a goal mouth, in pixels. */
-export const GOAL_HALF = 72;
-/** How deep the net box is drawn behind each goal line. */
-export const GOAL_DEPTH = 26;
-/** A shot counts only under the bar: this is the ball's height limit for a goal. */
-export const CROSSBAR_HEIGHT = 42;
+// How long a match lasts, and how the extra period works.
+export const MATCH = {
+  durationSeconds: 120,
+  goalPauseSeconds: 3.0, // freeze on a goal while the confetti falls
+  kickoffPauseSeconds: 1.2, // short breath before play resumes
+  goldenGoalLabel: 'GOLDEN GOAL',
+};
 
-export const MATCH_LENGTH = 120;
-export const GOLDEN_GOAL_LENGTH = 30;
-export const GOAL_CELEBRATION = 2.6;
-export const RESTART_SHIELD = 1.0;
-
-export const PLAYER = {
-  radius: 13,
-  speed: 212,
-  sprintMultiplier: 1.45,
-  gkSpeed: 196,
-  acceleration: 2400,
-  dribbleFactor: 0.93,
-  staminaMax: 100,
-  sprintDrain: 26,
-  staminaRegen: 14,
-  staminaRegenStill: 22,
-  lowStamina: 25,
-  lowStaminaFactor: 0.78,
+// Team identities. Ember attacks the right-hand goal first; Azure the left.
+export const TEAMS = {
+  ember: {
+    name: 'Ember FC',
+    short: 'EMB',
+    main: '#e8532f',
+    dark: '#a83216',
+    light: '#ffb347',
+    trim: '#fff3e0',
+    attacksRight: true,
+  },
+  azure: {
+    name: 'Azure FC',
+    short: 'AZU',
+    main: '#2f7fe0',
+    dark: '#1c4f96',
+    light: '#7ec3ff',
+    trim: '#eaf4ff',
+    attacksRight: false,
+  },
 };
 
 export const BALL = {
-  radius: 9,
-  /** Pixels per second squared of rolling friction. */
-  friction: 300,
-  /** A ball slower than this can be trapped by any player who reaches it. */
-  trapSpeed: 300,
-  /** How far from a player a loose ball can be trapped. */
-  controlRadius: 21,
-  /** How far a pass target may be from the ball and still trap it at speed. */
-  passTrapRadius: 27,
-  /** A pass is timed to arrive in this many seconds. */
-  passTime: 0.32,
-  shotSpeed: 820,
-  shotRise: 170,
-  /** Gravity on a ball in the air, pixels per second squared. */
-  gravity: 640,
-  /** A ball lower than this can be controlled or saved. */
-  lowHeight: 14,
-  /** How long a pass stays "aimed" at its receiver. */
-  passTargetTime: 0.7,
+  radius: 8,
+  friction: 1.15, // exponential damping per second while rolling free
+  stopSpeed: 6, // below this the ball is treated as still
+  maxSpeed: 940,
+  passSpeed: 560,
+  shootSpeed: 820,
+  dribbleGap: 20, // ball sits this far ahead of its carrier's feet
+  trapRadius: 20, // a loose ball this close is trapped
+  trailLength: 10, // past positions kept for the motion streak
+  trailMinSpeed: 480, // only a fast ball draws a streak
 };
 
-export const TACKLE = {
-  radius: 17,
-  /** Seconds of contact before the ball is won. */
-  holdTime: 0.28,
-  /** Seconds after a tackle before the same player can tackle again. */
-  cooldown: 0.9,
+export const PLAYER = {
+  radius: 13,
+  walkSpeed: 238,
+  sprintSpeed: 335,
+  accel: 1500, // how fast a player reaches top speed
+  aiSpeed: 222, // outfield AI runs a touch slower than a human
+  keeperSpeed: 285,
+  tackleRange: 24,
+  tackleCooldown: 1.1,
+  passLead: 0.45, // seconds of the receiver's motion a pass leads by
+  shootRange: 430, // inside this an AI carrier will try a shot
+  keeperHoldSeconds: 1.0, // a keeper with the ball distributes after this long
+  staminaMax: 100,
+  sprintDrain: 36, // stamina per second while sprinting
+  staminaRegen: 22, // stamina per second while not sprinting
+  exhaustedAt: 12, // below this, sprinting is locked out until 30
+  sprintReadyAt: 30,
 };
 
-export const EVENTS = { PASS: 1, SHOT: 2, TACKLE: 4, GOAL: 8, SAVE: 16, WHISTLE: 32 };
-
-export const TEAMS = {
-  home: {
-    key: 'home',
-    name: 'Ember FC',
-    short: 'EMBER',
-    colour: '#e5484d',
-    dark: '#a92c30',
-    trim: '#ffd166',
-    attack: 1,
-  },
-  away: {
-    key: 'away',
-    name: 'Azure FC',
-    short: 'AZURE',
-    colour: '#2f6fed',
-    dark: '#1d4cb0',
-    trim: '#ffffff',
-    attack: -1,
-  },
+// Starting spots as fractions of the pitch, from each side's own goal.
+// [x, y] with x measured from the team's own goal line outwards.
+export const FORMATION = {
+  keeper: [0.045, 0.5],
+  defenderNear: [0.26, 0.24],
+  defenderFar: [0.26, 0.76],
+  midfielder: [0.48, 0.5],
+  forward: [0.68, 0.5],
 };
 
-/** Kickoff formation spots, as fractions of the pitch from each team's own goal. */
-export const FORMATION = [
-  { role: 'gk', x: 0.03, y: 0.5, num: 1 },
-  { role: 'df', x: 0.22, y: 0.22, num: 2 },
-  { role: 'df', x: 0.22, y: 0.78, num: 3 },
-  { role: 'mf', x: 0.45, y: 0.5, num: 8 },
-  { role: 'fw', x: 0.68, y: 0.5, num: 9 },
-];
-
-export const PALETTE = {
-  backdrop: '#0d1a12',
-  stand: '#1c2b21',
-  standLine: '#243829',
-  grassA: '#3f9e4d',
-  grassB: '#379147',
-  line: '#f4f8f4',
-  lineSoft: 'rgba(244, 248, 244, 0.85)',
-  net: 'rgba(255, 255, 255, 0.9)',
-  post: '#f8faf8',
-  ball: '#f8faf8',
-  ballPatch: '#20242a',
-  text: '#f2f5f2',
-  muted: '#a9b8ac',
-  panel: 'rgba(10, 18, 13, 0.80)',
-  panelEdge: '#2c4632',
-  gold: '#ffd166',
-  shadow: 'rgba(0, 0, 0, 0.35)',
-  crowdA: '#e8b48c',
-  crowdB: '#f2d5a0',
-  crowdC: '#c96f4a',
-  crowdD: '#7fb069',
-  crowdE: '#e5484d',
-  crowdF: '#2f6fed',
+export const KEYS = {
+  up: ['KeyW', 'ArrowUp'],
+  down: ['KeyS', 'ArrowDown'],
+  left: ['KeyA', 'ArrowLeft'],
+  right: ['KeyD', 'ArrowRight'],
+  pass: ['Space'],
+  shoot: ['KeyX'],
+  sprint: ['ShiftLeft', 'ShiftRight'],
+  start: ['Enter', 'Space'],
 };
 
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+export const STORAGE_KEY = 'sunset-strikers-best-v1';
 
-/** Where the best result is kept between visits (this browser only). */
-export const BEST_KEY = 'sunset-strikers.best';
+export const CONFETTI_COLORS = ['#ff5a3c', '#ffb347', '#2f7fe0', '#7ec3ff', '#ffd94d', '#ffffff', '#ff7ad9'];

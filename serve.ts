@@ -1,18 +1,20 @@
-// A tiny static server for game/ (Node 22, standard library only), so the
-// entry can be played locally without a build step: `node serve.ts` serves
-// game/ on http://localhost:8080. It sends the MIME types a browser game
-// needs, refuses any path outside game/, and otherwise does nothing clever:
-// this is a development convenience, not a web server for the internet.
-import { createReadStream, statSync } from 'node:fs';
+// Sunset Strikers — tiny static file server.
+//
+// Serves this repository's root on http://localhost:8080 so the game
+// can be played offline in a desktop browser. Node 22, standard
+// library only. No build step, no dependencies.
+//
+// Usage:
+//   node serve.ts
+//   # then open http://localhost:8080
+
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const args = process.argv.slice(2);
-const portIndex = args.indexOf('--port');
-const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
-const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
+const PORT = 8080;
+const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -24,46 +26,52 @@ const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
-  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
   '.txt': 'text/plain; charset=utf-8',
+  '.wasm': 'application/wasm',
 };
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
-  let pathname: string;
-  try {
-    pathname = decodeURIComponent(url.pathname);
-  } catch {
-    response.writeHead(400).end('bad request');
+/** Map a request path to a file under ROOT, or null when it escapes. */
+function resolveFile(urlPath: string): string | null {
+  const clean = decodeURIComponent(urlPath.split(/[?#]/)[0] ?? '/');
+  const rel = clean === '/' ? 'game/index.html' : normalize(clean).replace(/^[/\\]+/, '');
+  const full = join(ROOT, rel);
+  if (!full.startsWith(ROOT + sep) && full !== ROOT) return null;
+  // The game lives in game/, but it is also served at the root: a
+  // request for a file that is not at the repo root falls back to
+  // the same path under game/ (so /src/main.js finds game/src/main.js).
+  const candidates = [full, join(ROOT, 'game', rel)];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    if (statSync(candidate).isDirectory()) {
+      const index = join(candidate, 'index.html');
+      if (existsSync(index)) return index;
+      continue;
+    }
+    return candidate;
+  }
+  return null;
+}
+
+const server = createServer((req, res) => {
+  const file = req.url === undefined ? null : resolveFile(req.url);
+  console.log(`${new Date().toISOString()} ${req.method ?? ''} ${req.url ?? ''} -> ${file === null ? '404' : '200'}`);
+  if (file === null) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('404 not found\n');
     return;
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    response.writeHead(403).end('forbidden');
+  const headers = { 'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream' };
+  if (req.method === 'HEAD') {
+    res.writeHead(200, headers);
+    res.end();
     return;
   }
-  let size: number;
-  try {
-    const stats = statSync(file);
-    if (!stats.isFile()) throw new Error('not a file');
-    size = stats.size;
-  } catch {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  response.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
-    'cache-control': 'no-store',
-  });
-  createReadStream(file).pipe(response);
-}).listen(port, '127.0.0.1', () => {
-  console.log(`game/ is on http://localhost:${port}`);
+  res.writeHead(200, headers);
+  createReadStream(file).pipe(res);
+});
+
+server.listen(PORT, () => {
+  console.log(`Sunset Strikers served at http://localhost:${PORT}`);
 });

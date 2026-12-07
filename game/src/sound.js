@@ -1,111 +1,109 @@
-// Small synthesised sounds, WebAudio only, no files: a kick thump, the
-// referee's whistle, a crowd cheer, and a click. Everything is guarded, so
-// a browser that refuses audio simply plays silent.
+// Synthesised sound for Sunset Strikers.
+//
+// No audio files ship with the game: every effect is built from
+// oscillators and filtered noise in the Web Audio API, created lazily
+// on the first user gesture so browsers never block it.
 
-export function createSound() {
-  let context = null;
-  let muted = false;
-  let cheerNodes = null;
+export class SoundBank {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.enabled = true;
+  }
 
-  function ensure() {
-    if (context) return context;
-    try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return null;
-      context = new AudioContext();
-    } catch {
-      context = null;
+  /** Create the context on demand; safe to call before any gesture. */
+  ensure() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return true;
     }
-    return context;
-  }
-
-  /** Call from a user gesture: browsers only allow audio after one. */
-  function unlock() {
-    const ctx = ensure();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-  }
-
-  function tone(freq, dur, type, gain, slideTo) {
-    const ctx = ensure();
-    if (!ctx || muted) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return false;
     try {
-      const osc = ctx.createOscillator();
-      const amp = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, ctx.currentTime + dur);
-      amp.gain.setValueAtTime(gain, ctx.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
-      osc.connect(amp);
-      amp.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + dur);
+      this.ctx = new AudioCtx();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.5;
+      this.master.connect(this.ctx.destination);
+      return true;
     } catch {
-      // Audio is best-effort.
+      return false;
     }
   }
 
-  function noise(dur, gain, filterFreq) {
-    const ctx = ensure();
-    if (!ctx || muted) return;
-    try {
-      const length = Math.floor(ctx.sampleRate * dur);
-      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < length; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = filterFreq;
-      const amp = ctx.createGain();
-      amp.gain.setValueAtTime(gain, ctx.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
-      source.connect(filter);
-      filter.connect(amp);
-      amp.connect(ctx.destination);
-      source.start();
-    } catch {
-      // Audio is best-effort.
+  /** Flip sound on/off; returns the new state. */
+  toggle() {
+    this.enabled = !this.enabled;
+    return this.enabled;
+  }
+
+  _tone({ freq, endFreq = null, type = 'sine', dur = 0.12, vol = 0.5, delay = 0 }) {
+    if (!this.ctx || !this.enabled) return;
+    const t0 = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (endFreq !== null) osc.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), t0 + dur);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(this.master);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.05);
+  }
+
+  _noise({ dur = 0.08, vol = 0.4, cutoff = 1200, delay = 0 }) {
+    if (!this.ctx || !this.enabled) return;
+    const t0 = this.ctx.currentTime + delay;
+    const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = cutoff;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    src.start(t0);
+  }
+
+  /** A boot kick: harder the stronger the strike. */
+  kick(power = 0.5) {
+    this._tone({ freq: 150, endFreq: 55, type: 'sine', dur: 0.1, vol: 0.25 + 0.45 * power });
+    this._noise({ dur: 0.05, vol: 0.2 + 0.25 * power, cutoff: 900 });
+  }
+
+  /** A short referee whistle: one blast, or two for full time. */
+  whistle(blasts = 1) {
+    for (let i = 0; i < blasts; i++) {
+      const delay = i * 0.28;
+      this._tone({ freq: 2350, type: 'square', dur: 0.22, vol: 0.16, delay });
+      this._tone({ freq: 2480, type: 'square', dur: 0.22, vol: 0.1, delay });
     }
   }
 
-  return {
-    unlock,
-    get muted() {
-      return muted;
-    },
-    toggleMute() {
-      muted = !muted;
-      if (cheerNodes) {
-        try {
-          cheerNodes.stop();
-        } catch {
-          // Already stopped.
-        }
-        cheerNodes = null;
-      }
-      return muted;
-    },
-    /** The thump of a boot on the ball. */
-    kick() {
-      tone(120, 0.09, 'sine', 0.5, 55);
-      noise(0.06, 0.25, 900);
-    },
-    /** The referee's whistle: one blast, or two for full time. */
-    whistle(blasts) {
-      for (let i = 0; i < blasts; i += 1) {
-        setTimeout(() => tone(2350, 0.32, 'square', 0.12), i * 420);
-      }
-    },
-    /** The crowd roaring for a goal: a swell of noise that fades. */
-    cheer() {
-      noise(1.6, 0.5, 700);
-      noise(1.2, 0.3, 1400);
-    },
-    /** A small click for menus and kickoff. */
-    click() {
-      tone(660, 0.07, 'triangle', 0.2);
-    },
-  };
+  /** The goal jingle: a quick rising arpeggio over crowd noise. */
+  goal() {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => this._tone({ freq, type: 'triangle', dur: 0.22, vol: 0.32, delay: i * 0.09 }));
+    this._noise({ dur: 0.9, vol: 0.14, cutoff: 2400, delay: 0.05 });
+  }
+
+  /** The thud of a goalkeeper parrying a shot. */
+  save() {
+    this._tone({ freq: 220, endFreq: 90, type: 'sine', dur: 0.12, vol: 0.4 });
+    this._noise({ dur: 0.06, vol: 0.3, cutoff: 1500 });
+  }
+
+  /** A soft click for the bounce off the boards. */
+  board() {
+    this._noise({ dur: 0.04, vol: 0.12, cutoff: 700 });
+  }
 }

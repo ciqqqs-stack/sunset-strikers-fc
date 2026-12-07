@@ -1,146 +1,141 @@
-// The ball: rolling and flying physics, trapping, passing and shooting.
-// It knows nothing about screens or input; the world tells it who kicked it
-// and the players decide when to take it.
-import { BALL, CROSSBAR_HEIGHT, GOAL_DEPTH, GOAL_HALF, PITCH, PITCH_CENTRE } from './config.js';
+// The ball: position, velocity and the boards.
+//
+// The ball knows nothing about goals or players. It rolls, slows
+// down, bounces off the arena boards, and tells the match when it
+// has crossed a goal line. The match owns everything else.
 
-export const BALL_FREE = 0;
-export const BALL_OWNED = 1;
+import { BALL, PITCH } from './config.js';
 
-/** Where a goal is: the line the ball must cross and the mouth it must be inside. */
-export function goalMouth(team) {
-  const x = team.attack === 1 ? PITCH.right : PITCH.left;
-  return { x, top: PITCH_CENTRE.y - GOAL_HALF, bottom: PITCH_CENTRE.y + GOAL_HALF };
-}
-
-export function createBall() {
-  const ball = {
-    x: PITCH_CENTRE.x,
-    y: PITCH_CENTRE.y,
-    vx: 0,
-    vy: 0,
-    /** Height above the ground: a shot rises, then gravity brings it down. */
-    z: 0,
-    vz: 0,
-    /** The player carrying it, or null while it is loose. */
-    owner: null,
-    /** The team that touched it last (for throw-ins, corners and goal kicks). */
-    lastTouch: 'home',
-    /** The intended receiver of a pass, while the pass is still travelling. */
-    passTarget: null,
-    passTargetTimer: 0,
-    /** Previous positions, for the motion trail the renderer draws at speed. */
-    trail: [],
-  };
-
-  function reset(x, y) {
-    ball.x = x;
-    ball.y = y;
-    ball.vx = 0;
-    ball.vy = 0;
-    ball.z = 0;
-    ball.vz = 0;
-    ball.owner = null;
-    ball.passTarget = null;
-    ball.passTargetTimer = 0;
-    ball.trail.length = 0;
+export class Ball {
+  constructor() {
+    this.x = 0;
+    this.y = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.r = BALL.radius;
+    this.lastTouch = null; // team key of the last player to kick it
+    this.resting = true;
+    this.trail = []; // recent positions, for the motion streak
   }
 
-  function speed() {
-    return Math.hypot(ball.vx, ball.vy);
+  get speed() {
+    return Math.hypot(this.vx, this.vy);
   }
 
-  /** A kick: loose ball, a velocity, and (for a pass) the teammate it is aimed at. */
-  function kick(vx, vy, rise, target) {
-    ball.owner = null;
-    ball.vx = vx;
-    ball.vy = vy;
-    ball.vz = rise;
-    ball.passTarget = target ?? null;
-    ball.passTargetTimer = target ? BALL.passTargetTime : 0;
+  place(x, y) {
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.resting = true;
+    this.trail = [];
   }
 
-  /** Pass to a teammate: timed to arrive, with a lead on where they are heading. */
-  function passTo(from, target) {
-    const tx = target.x + target.vx * BALL.passTime;
-    const ty = target.y + target.vy * BALL.passTime;
-    const dx = tx - from.x;
-    const dy = ty - from.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const pace = dist / BALL.passTime;
-    kick((dx / dist) * pace, (dy / dist) * pace, 0, target);
+  /** Launch the ball along an angle with a given speed. */
+  kick(angle, speed, teamKey) {
+    const capped = Math.min(speed, BALL.maxSpeed);
+    this.vx = Math.cos(angle) * capped;
+    this.vy = Math.sin(angle) * capped;
+    this.lastTouch = teamKey;
+    this.resting = false;
   }
 
-  /** Shoot at a goal: fast, rising, aimed at a corner with a little error. */
-  function shootAt(from, goalX, aimY, error) {
-    const dx = goalX - from.x;
-    const dy = aimY + error - from.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const pace = BALL.shotSpeed;
-    kick((dx / dist) * pace, (dy / dist) * pace, BALL.shotRise, null);
+  /** Nudge the ball without changing who last touched it. */
+  nudge(angle, speed) {
+    this.vx += Math.cos(angle) * speed;
+    this.vy += Math.sin(angle) * speed;
+    this.resting = false;
   }
 
-  /** Carry the ball at a player's feet, a touch ahead of where they face. */
-  function carry(player) {
-    ball.owner = player;
-    ball.vx = player.vx;
-    ball.vy = player.vy;
-    ball.z = 0;
-    ball.vz = 0;
-    const fx = player.faceX;
-    const fy = player.faceY;
-    ball.x = player.x + fx * (BALL.controlRadius - 2);
-    ball.y = player.y + fy * (BALL.controlRadius - 2);
+  /** Sit glued to a carrier's feet, a step ahead of where they face. */
+  glueTo(px, py, facingX, facingY) {
+    const len = Math.hypot(facingX, facingY) || 1;
+    this.x = px + (facingX / len) * BALL.dribbleGap;
+    this.y = py + (facingY / len) * BALL.dribbleGap;
+    this.vx = 0;
+    this.vy = 0;
+    this.resting = true;
   }
 
-  /**
-   * One step of loose-ball physics. Returns 'goal-home', 'goal-away',
-   * 'touch' (over a touchline), 'line' (over a goal line, outside the mouth)
-   * or '' when the ball stays in play.
-   */
-  function step(dt) {
-    if (ball.owner !== null) return '';
-    ball.trail.unshift({ x: ball.x, y: ball.y });
-    if (ball.trail.length > 5) ball.trail.pop();
+  /** Is the whole ball past a goal line, inside the mouth? */
+  goalSide() {
+    const top = PITCH.y + PITCH.height / 2 - PITCH.goalHalfHeight;
+    const bottom = PITCH.y + PITCH.height / 2 + PITCH.goalHalfHeight;
+    if (this.y < top + this.r || this.y > bottom - this.r) return null;
+    if (this.x + this.r < PITCH.x) return 'left';
+    if (this.x - this.r > PITCH.x + PITCH.width) return 'right';
+    return null;
+  }
 
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-    // Rolling friction slows the ball; a ball in the air keeps its pace.
-    if (ball.z <= 0) {
-      const sp = speed();
-      const slow = BALL.friction * dt;
-      if (sp <= slow) {
-        ball.vx = 0;
-        ball.vy = 0;
-      } else {
-        ball.vx *= (sp - slow) / sp;
-        ball.vy *= (sp - slow) / sp;
+  update(dt) {
+    if (this.resting) return;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > BALL.trailLength) this.trail.shift();
+    // Rolling friction: exponential decay, then a hard stop.
+    const damp = Math.exp(-BALL.friction * dt);
+    this.vx *= damp;
+    this.vy *= damp;
+    if (this.speed < BALL.stopSpeed) {
+      this.vx = 0;
+      this.vy = 0;
+      this.resting = true;
+      this.trail = [];
+    }
+    this._bounceBoards();
+  }
+
+  _bounceBoards() {
+    const left = PITCH.x;
+    const right = PITCH.x + PITCH.width;
+    const top = PITCH.y;
+    const bottom = PITCH.y + PITCH.height;
+    const mouthTop = PITCH.y + PITCH.height / 2 - PITCH.goalHalfHeight;
+    const mouthBottom = PITCH.y + PITCH.height / 2 + PITCH.goalHalfHeight;
+    const inMouth = this.y > mouthTop && this.y < mouthBottom;
+    let hit = false;
+    if (this.y - this.r < top) {
+      this.y = top + this.r;
+      this.vy = Math.abs(this.vy) * 0.62;
+      hit = true;
+    } else if (this.y + this.r > bottom) {
+      this.y = bottom - this.r;
+      this.vy = -Math.abs(this.vy) * 0.62;
+      hit = true;
+    }
+    if (!inMouth) {
+      if (this.x - this.r < left) {
+        this.x = left + this.r;
+        this.vx = Math.abs(this.vx) * 0.62;
+        hit = true;
+      } else if (this.x + this.r > right) {
+        this.x = right - this.r;
+        this.vx = -Math.abs(this.vx) * 0.62;
+        hit = true;
+      }
+    } else {
+      // Inside the mouth the ball may enter the net pocket; the back
+      // of the net stops it well past the line.
+      const netLeft = left - PITCH.goalDepth;
+      const netRight = right + PITCH.goalDepth;
+      if (this.x - this.r < netLeft) {
+        this.x = netLeft + this.r;
+        this.vx = Math.abs(this.vx) * 0.3;
+        hit = true;
+      } else if (this.x + this.r > netRight) {
+        this.x = netRight - this.r;
+        this.vx = -Math.abs(this.vx) * 0.3;
+        hit = true;
       }
     }
-    if (ball.z > 0 || ball.vz !== 0) {
-      ball.z += ball.vz * dt;
-      ball.vz -= BALL.gravity * dt;
-      if (ball.z <= 0) {
-        ball.z = 0;
-        ball.vz = 0;
-      }
-    }
-    if (ball.passTargetTimer > 0) ball.passTargetTimer -= dt;
-    if (ball.passTargetTimer <= 0) ball.passTarget = null;
-
-    // A goal: over the line, inside the mouth, under the bar.
-    if (ball.x > PITCH.right && ball.z < CROSSBAR_HEIGHT) {
-      if (ball.y > PITCH_CENTRE.y - GOAL_HALF && ball.y < PITCH_CENTRE.y + GOAL_HALF) return 'goal-home';
-      return 'line';
-    }
-    if (ball.x < PITCH.left && ball.z < CROSSBAR_HEIGHT) {
-      if (ball.y > PITCH_CENTRE.y - GOAL_HALF && ball.y < PITCH_CENTRE.y + GOAL_HALF) return 'goal-away';
-      return 'line';
-    }
-    // Over the bar: the ball sails on past the line and out.
-    if (ball.x > PITCH.right + GOAL_DEPTH || ball.x < PITCH.left - GOAL_DEPTH) return 'line';
-    if (ball.y < PITCH.top || ball.y > PITCH.bottom) return 'touch';
-    return '';
+    if (hit && this.speed > 60) this._boardHit = true;
   }
 
-  return { ball, reset, speed, kick, passTo, shootAt, carry, step };
+  /** True once when the last update hit a board hard enough to hear. */
+  consumeBoardHit() {
+    const hit = this._boardHit === true;
+    this._boardHit = false;
+    return hit;
+  }
 }

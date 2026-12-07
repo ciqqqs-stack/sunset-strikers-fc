@@ -1,106 +1,102 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot
-// presses (pass, shoot, start, pause) are queued as bit flags and taken once
-// by the loop, so a press between two frames is never lost or counted twice.
-// A mouse click passes toward the clicked spot (or to the teammate near it).
+// Keyboard and mouse input for Sunset Strikers.
+//
+// The game reads keys by their physical `code` (KeyW, ArrowUp, Space
+// and friends) so layouts do not matter, and it remembers which keys
+// were pressed *this frame* so a tap of Space passes once instead of
+// once per frame while held. The pointer is tracked in canvas pixels
+// so a click can pass towards a spot on the pitch.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_MUTE = 4;
-
-const UP = new Set(['ArrowUp', 'KeyW']);
-const DOWN = new Set(['ArrowDown', 'KeyS']);
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const PASS = new Set(['Space', 'KeyZ', 'KeyJ']);
-const SHOOT = new Set(['KeyX', 'KeyK']);
-const SPRINT = new Set(['ShiftLeft', 'ShiftRight']);
-const CONFIRM = new Set(['Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-const MUTE = new Set(['KeyM']);
-
-export function createInput(target) {
-  const held = new Set();
-  let actions = 0;
-  let passQueued = false;
-  let shootQueued = false;
-  let click = null;
-
-  function keyDown(event) {
-    if (UP.has(event.code) || DOWN.has(event.code) || LEFT.has(event.code) || RIGHT.has(event.code)) {
-      held.add(event.code);
-    } else if (PASS.has(event.code)) {
-      if (!event.repeat) {
-        passQueued = true;
-        // Space is also the "kick off / play again" key on the title and
-        // full-time screens, so it counts as a confirm too; the loop
-        // ignores confirms while a match is in play.
-        actions |= ACTION_CONFIRM;
+export class Input {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.held = new Set();
+    this.tapped = new Set();
+    this.pointer = { x: 0, y: 0, inside: false };
+    this.clicked = false;
+    this.anyKey = false;
+    this._onKeyDown = (event) => {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
+        event.preventDefault();
       }
-    } else if (SHOOT.has(event.code)) {
-      if (!event.repeat) shootQueued = true;
-    } else if (SPRINT.has(event.code)) {
-      held.add(event.code);
-    } else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else if (MUTE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_MUTE;
-    } else {
-      return;
+      if (!event.repeat) this.tapped.add(event.code);
+      this.held.add(event.code);
+      this.anyKey = true;
+    };
+    this._onKeyUp = (event) => this.held.delete(event.code);
+    this._onBlur = () => {
+      this.held.clear();
+      this.tapped.clear();
+    };
+    this._onMove = (event) => {
+      const rect = this.canvas.getBoundingClientRect();
+      const scaleX = this.canvas.width / Math.max(1, rect.width);
+      const scaleY = this.canvas.height / Math.max(1, rect.height);
+      this.pointer.x = (event.clientX - rect.left) * scaleX;
+      this.pointer.y = (event.clientY - rect.top) * scaleY;
+      this.pointer.inside = true;
+    };
+    this._onDown = (event) => {
+      this._onMove(event);
+      this.clicked = true;
+      this.anyKey = true;
+    };
+    this._onLeave = () => {
+      this.pointer.inside = false;
+    };
+    this._onContext = (event) => event.preventDefault();
+  }
+
+  attach() {
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
+    this.canvas.addEventListener('pointermove', this._onMove);
+    this.canvas.addEventListener('pointerdown', this._onDown);
+    this.canvas.addEventListener('pointerleave', this._onLeave);
+    this.canvas.addEventListener('contextmenu', this._onContext);
+  }
+
+  /** True while any of the given codes is held down. */
+  down(codes) {
+    return codes.some((code) => this.held.has(code));
+  }
+
+  /** True if any of the given codes was tapped since the last frame. */
+  tappedCode(codes) {
+    return codes.some((code) => this.tapped.has(code));
+  }
+
+  /** Was any key or click seen since the last frame? */
+  get anyTap() {
+    return this.anyKey || this.clicked;
+  }
+
+  /** The click point of this frame, or null when there was no click. */
+  clickPoint() {
+    if (!this.clicked || !this.pointer.inside) return null;
+    return { x: this.pointer.x, y: this.pointer.y };
+  }
+
+  /** Movement vector from WASD / arrows, normalised to length 1. */
+  moveVector(keys) {
+    let x = 0;
+    let y = 0;
+    if (this.down(keys.left)) x -= 1;
+    if (this.down(keys.right)) x += 1;
+    if (this.down(keys.up)) y -= 1;
+    if (this.down(keys.down)) y += 1;
+    if (x !== 0 && y !== 0) {
+      const inv = 1 / Math.hypot(x, y);
+      x *= inv;
+      y *= inv;
     }
-    event.preventDefault();
+    return { x, y };
   }
 
-  function keyUp(event) {
-    held.delete(event.code);
+  /** Call once per frame, after the game has read the input. */
+  endFrame() {
+    this.tapped.clear();
+    this.clicked = false;
+    this.anyKey = false;
   }
-
-  window.addEventListener('keydown', keyDown);
-  window.addEventListener('keyup', keyUp);
-  // A key released while the tab is hidden never sends keyup: let go on blur.
-  window.addEventListener('blur', () => held.clear());
-  target.addEventListener('pointerdown', (event) => {
-    const rect = target.getBoundingClientRect();
-    click = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    passQueued = true;
-    actions |= ACTION_CONFIRM;
-  });
-
-  const has = (set) => [...set].some((code) => held.has(code));
-
-  return {
-    /** A normalised steering vector from the held movement keys. */
-    moveVector() {
-      const x = (has(RIGHT) ? 1 : 0) - (has(LEFT) ? 1 : 0);
-      const y = (has(DOWN) ? 1 : 0) - (has(UP) ? 1 : 0);
-      const len = Math.hypot(x, y);
-      return len > 0 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
-    },
-    sprintHeld() {
-      return has(SPRINT);
-    },
-    passPressed() {
-      const queued = passQueued;
-      passQueued = false;
-      return queued;
-    },
-    shootPressed() {
-      const queued = shootQueued;
-      shootQueued = false;
-      return queued;
-    },
-    /** The last click point in the canvas's own pixels, if a click queued a pass. */
-    clickPoint() {
-      const point = click;
-      click = null;
-      return point;
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-  };
 }

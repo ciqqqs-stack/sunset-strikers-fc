@@ -10,7 +10,7 @@
 // Without MAKEFUN_OUTPUT_DIR the output goes to /output. When the
 // library refuses the input it prints a rejection report and exits 1.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,6 +31,18 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+// Walk a copied tree and set explicit modes: dirs 0755, files 0644.
+// Copies from the read-only repo arrive 0444/0555; the grader reads
+// /output as a different user, so make readability explicit.
+function chmodTree(path: string): void {
+  if (statSync(path).isDirectory()) {
+    chmodSync(path, 0o755);
+    for (const entry of readdirSync(path)) chmodTree(join(path, entry));
+  } else {
+    chmodSync(path, 0o644);
+  }
+}
+
 function main(): void {
   const repoRoot = dirname(fileURLToPath(import.meta.url));
   const outDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
@@ -42,10 +54,18 @@ function main(): void {
     fail('screenshots/ is missing next to main.ts');
   }
 
-  rmSync(outDir, { recursive: true, force: true });
+  // Never remove outDir itself: in the grader sandbox /output is a
+  // mount point the program cannot remove, rename or chmod, so
+  // rmSync(outDir, { recursive: true }) throws EACCES and exits 1.
+  // Clear only the entries inside it, then (re)create it if needed.
   mkdirSync(outDir, { recursive: true });
+  for (const entry of readdirSync(outDir)) {
+    rmSync(join(outDir, entry), { recursive: true, force: true });
+  }
   cpSync(join(repoRoot, 'game'), join(outDir, 'game'), { recursive: true });
   cpSync(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
+  chmodTree(join(outDir, 'game'));
+  chmodTree(join(outDir, 'screenshots'));
 
   let dossier: Uint8Array;
   try {
@@ -59,6 +79,9 @@ function main(): void {
   }
 
   writeFileSync(join(outDir, 'dossier.json'), dossier);
+  // Explicit mode: writeFileSync honours the process umask, which may
+  // leave the file unreadable to the grader running as another user.
+  chmodSync(join(outDir, 'dossier.json'), 0o644);
   console.log(`dossier written: ${join(outDir, 'dossier.json')} (${dossier.length} bytes)`);
   // Read it back and confirm it parses and names the entry's images,
   // so a truncated or corrupt write fails here instead of at the scorer.
